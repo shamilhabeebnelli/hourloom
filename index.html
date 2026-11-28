@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hourloom - timezone overlap planner</title>
+<meta name="description" content="Find shared waking and working hours across time zones. One file, fully offline, no account.">
+<style>
+  :root { --bg:#0f172a; --panel:#1e293b; --text:#e2e8f0; --dim:#94a3b8;
+          --sleep:#1e3a5f; --work:#166534; --edge:#92600a; --line:#38bdf8; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 16px; }
+  header { display:flex; align-items:center; gap:12px; margin-bottom:8px; }
+  header img { width:44px; height:44px; }
+  h1 { font-size:22px; margin:0; }
+  .sub { color:var(--dim); margin:0 0 16px; }
+  .zones { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:16px; }
+  select, button { background:var(--panel); color:var(--text); border:1px solid #334155;
+                   border-radius:8px; padding:7px 10px; font:inherit; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--line); }
+  .zone-row { display:grid; grid-template-columns: 150px 1fr; gap:8px; align-items:center; margin-bottom:6px; }
+  .zone-label { font-size:13px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .zone-label b { color:var(--text); display:block; font-size:14px; }
+  .hours { position:relative; display:grid; grid-template-columns:repeat(24,1fr); height:30px; border-radius:6px; overflow:hidden; }
+  .hours div { font-size:10px; color:rgba(255,255,255,.65); display:flex; align-items:flex-end; justify-content:center; padding-bottom:2px; }
+  .c-sleep { background:var(--sleep); } .c-work { background:var(--work); } .c-edge { background:var(--edge); }
+  .now { position:absolute; top:-2px; bottom:-2px; width:2px; background:var(--line); pointer-events:none; }
+  .legend { display:flex; gap:14px; font-size:13px; color:var(--dim); margin:14px 0; flex-wrap:wrap; }
+  .legend span::before { content:""; display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:5px; vertical-align:-2px; }
+  .l-sleep::before { background:var(--sleep);} .l-work::before { background:var(--work);} .l-edge::before { background:var(--edge);}
+  .result { background:var(--panel); border-radius:10px; padding:14px 16px; margin-top:10px; }
+  .result h2 { font-size:15px; margin:0 0 6px; }
+  .result p { margin:4px 0; }
+  .muted { color:var(--dim); }
+  footer { color:var(--dim); font-size:13px; margin-top:24px; }
+  @media (max-width:600px) {
+    .zone-row { grid-template-columns: 104px 1fr; }
+    .hours div { color: transparent; }
+    .hours div:nth-child(6n+1) { color: rgba(255,255,255,.65); }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="logo.svg" alt="hourloom logo">
+    <div>
+      <h1>hourloom</h1>
+      <p class="sub">Shared hours across time zones. Offline, one page, no account.</p>
+    </div>
+  </header>
+
+  <div class="zones" id="zoneControls"></div>
+
+  <div class="legend">
+    <span class="l-sleep">night (23-07)</span>
+    <span class="l-edge">early / late (07-09, 17-23)</span>
+    <span class="l-work">work hours (09-17)</span>
+  </div>
+
+  <div id="grid"></div>
+
+  <div class="result" id="overlap"></div>
+
+  <footer>
+    Runs entirely in your browser from one file - nothing is sent anywhere.
+    Share the current setup with the Copy link button; the zones live in the URL.
+  </footer>
+</main>
+<script src="logic.js"></script>
+<script>
+(function () {
+  'use strict';
+  var H = Hourloom;
+  var state = H.decodeState(location.hash) || ['Asia/Calcutta', 'Europe/London', 'America/New_York'];
+  var zoneLabel = {};
+  H.ZONES.forEach(function (z) { zoneLabel[z[0]] = z[1]; });
+  var controls = document.getElementById('zoneControls');
+  var grid = document.getElementById('grid');
+  var overlap = document.getElementById('overlap');
+
+  function tzName(zone) { /* short current offset label, e.g. UTC+5:30 */
+    var off = H.offsetMinutes(zone, new Date());
+    var sign = off < 0 ? '-' : '+', a = Math.abs(off);
+    return sign + Math.floor(a / 60) + ':' + (a % 60 < 10 ? '0' : '') + (a % 60);
+  }
+
+  function renderControls() {
+    controls.innerHTML = '';
+    state.forEach(function (zone, i) {
+      var sel = document.createElement('select');
+      sel.setAttribute('aria-label', 'Time zone ' + (i + 1));
+      H.ZONES.forEach(function (z) {
+        var o = document.createElement('option');
+        o.value = z[0]; o.textContent = z[1];
+        if (z[0] === zone) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', function () { state[i] = sel.value; update(); });
+      controls.appendChild(sel);
+      if (state.length > 1) {
+        var rm = document.createElement('button');
+        rm.type = 'button'; rm.textContent = '✕'; rm.title = 'Remove ' + zoneLabel[zone];
+        rm.addEventListener('click', function () { state.splice(i, 1); update(); });
+        controls.appendChild(rm);
+      }
+    });
+    if (state.length < 4) {
+      var add = document.createElement('button');
+      add.type = 'button'; add.textContent = '+ Add zone';
+      add.addEventListener('click', function () {
+        var cand = H.ZONES.map(function (z) { return z[0]; })
+          .filter(function (z) { return state.indexOf(z) < 0; });
+        if (cand.length) { state.push(cand[0]); update(); }
+      });
+      controls.appendChild(add);
+    }
+    var share = document.createElement('button');
+    share.type = 'button'; share.textContent = 'Copy link';
+    share.addEventListener('click', function () {
+      var url = location.origin === 'null' || location.protocol === 'file:'
+        ? 'hourloom ' + H.encodeState(state)
+        : location.href.split('#')[0] + H.encodeState(state);
+      function done() { share.textContent = 'Copied'; setTimeout(function () { share.textContent = 'Copy link'; }, 1500); }
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, done);
+      else { window.prompt('Copy this link:', url); }
+    });
+    controls.appendChild(share);
+  }
+
+  function renderGrid() {
+    var now = Date.now();
+    grid.innerHTML = '';
+    state.forEach(function (zone) {
+      var row = document.createElement('div');
+      row.className = 'zone-row';
+      var lab = document.createElement('div');
+      lab.className = 'zone-label';
+      var day = H.dayInZone(zone, now);
+      lab.innerHTML = '<b></b><span></span>';
+      lab.querySelector('b').textContent = zoneLabel[zone];
+      var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      lab.querySelector('span').textContent = tzName(zone) + ' · ' + day.d + ' ' + MON[day.m - 1];
+      var hours = document.createElement('div');
+      hours.className = 'hours';
+      H.buildDay(zone, now).forEach(function (c) {
+        var cell = document.createElement('div');
+        cell.className = 'c-' + c.cls;
+        cell.textContent = c.h;
+        cell.title = zoneLabel[zone] + ' ' + H.fmtHour(c.h) + ' local';
+        hours.appendChild(cell);
+      });
+      /* now marker: position = fraction of the zone's day elapsed */
+      var start0 = H.hourStartUTC(zone, now, 0);
+      var frac = (now - start0) / 86400000;
+      if (frac >= 0 && frac <= 1) {
+        var marker = document.createElement('div');
+        marker.className = 'now';
+        marker.style.left = (frac * 100).toFixed(2) + '%';
+        marker.title = 'now';
+        hours.appendChild(marker);
+      }
+      row.appendChild(lab); row.appendChild(hours);
+      grid.appendChild(row);
+    });
+  }
+
+  function renderOverlap() {
+    var now = Date.now();
+    var waking = H.commonWindows(state, now, 8, 23);
+    var work = H.commonWindows(state, now, 9, 17);
+    function windowsText(w) {
+      if (!w.hours) return '<p class="muted">none today</p>';
+      return state.map(function (z) {
+        var parts = (w.byZone[z] || []).map(function (r) {
+          return H.fmtHour(r.startH) + '-' + H.fmtHour(r.endH);
+        }).join(', ');
+        return '<p><b>' + zoneLabel[z] + '</b>: ' + parts + '</p>';
+      }).join('');
+    }
+    overlap.innerHTML =
+      '<h2>Everyone awake (08:00-23:00 local) - ' + waking.hours.toFixed(1) + ' h shared</h2>' + windowsText(waking) +
+      '<h2 style="margin-top:12px">Everyone in work hours (09:00-17:00 local) - ' + work.hours.toFixed(1) + ' h shared</h2>' + windowsText(work);
+  }
+
+  function update() {
+    history.replaceState(null, '', H.encodeState(state));
+    renderControls(); renderGrid(); renderOverlap();
+  }
+  update();
+  setInterval(renderGrid, 60000); /* keep the now marker honest */
+})();
+</script>
+</body>
+</html>
