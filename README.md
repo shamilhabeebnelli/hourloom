@@ -53,4 +53,4 @@ network and zero tracking - and small enough to read.
 
 ## License
 
-MIT. See LICENSE.
+Fork-and-Use License (permission required to modify). See LICENSE.
